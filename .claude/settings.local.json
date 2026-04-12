@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ':*)",
+      "Bash(uv --version)",
+      "Bash(pip --version)",
+      "Bash(where python:*)",
+      "Bash(uv sync:*)",
+      "Bash(uv run:*)",
+      "Bash(.venv/Scripts/python.exe -m pytest tests/test_terminal_value.py tests/test_sensitivity.py -q)"
+    ]
+  }
+}
