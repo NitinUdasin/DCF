@@ -8,6 +8,7 @@ import os
 
 import streamlit as st
 
+from dcf.agent.commentary_text import tidy_commentary
 from dcf.ui.session_state import init_session_state
 
 init_session_state()
@@ -131,7 +132,8 @@ if generate:
             st.warning(f"The commentary isn't in the saved run. {e}")
 
 # ── Display Commentary ────────────────────────────────────────────────────────
-commentary = st.session_state.get("commentary", "")
+# Runs saved by older versions can end in empty code blocks
+commentary = tidy_commentary(st.session_state.get("commentary") or "")
 if commentary:
     st.markdown(commentary)
     st.divider()

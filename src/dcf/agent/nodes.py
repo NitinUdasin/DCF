@@ -320,6 +320,7 @@ def node_generate_commentary(state: AgentState) -> dict:
 
     from anthropic import Anthropic
 
+    from dcf.agent.commentary_text import split_commentary
     from dcf.agent.prompts import COMMENTARY_PROMPT, SYSTEM_PROMPT
 
     logger.info("node_generate_commentary: generating for %s", ticker)
@@ -358,15 +359,9 @@ def node_generate_commentary(state: AgentState) -> dict:
         full_text = message.content[0].text
         logger.debug("Commentary generated: %d chars for %s", len(full_text), ticker)
 
-        import re
-        bull_match = re.search(r"BULL_ARGUMENTS:\s*(\[.*?\])", full_text, re.DOTALL)
-        bear_match = re.search(r"BEAR_ARGUMENTS:\s*(\[.*?\])", full_text, re.DOTALL)
-
-        bull_args: list[str] = json.loads(bull_match.group(1)) if bull_match else []
-        bear_args: list[str] = json.loads(bear_match.group(1)) if bear_match else []
-
-        commentary = re.sub(r"BULL_ARGUMENTS:.*?(\])", "", full_text, flags=re.DOTALL).strip()
-        commentary = re.sub(r"BEAR_ARGUMENTS:.*?(\])", "", commentary, flags=re.DOTALL).strip()
+        commentary, bull_args, bear_args = split_commentary(full_text)
+        if not bull_args or not bear_args:
+            logger.warning("Bull/bear arguments missing or unreadable for %s", ticker)
 
         logger.info(
             "Commentary OK for %s: %d chars, %d bull args, %d bear args",
@@ -378,16 +373,6 @@ def node_generate_commentary(state: AgentState) -> dict:
             "bear_arguments": bear_args,
         }
 
-    except json.JSONDecodeError as e:
-        logger.error(
-            "node_generate_commentary: JSON parse error for bull/bear args (%s): %s",
-            ticker, e,
-        )
-        return {
-            "commentary_markdown": full_text if "full_text" in dir() else "_Commentary parse error._",
-            "bull_arguments": [],
-            "bear_arguments": [],
-        }
     except Exception as e:
         logger.exception("node_generate_commentary failed for ticker=%s", ticker)
         return {
