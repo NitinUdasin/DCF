@@ -26,6 +26,10 @@ class RawFinancialData(BaseModel):
     avg_operating_margin_5y: float = 0.0      # 5-year average EBIT margin
     last_operating_margin: float = 0.0        # Most recent FY EBIT margin
 
+    # ── Capital efficiency (0 = unavailable) ──────────────────────────────────
+    sales_to_capital_5y: float = 0.0          # Added revenue ÷ added capital over 5 years
+    sales_to_capital_overall: float = 0.0     # Latest revenue ÷ (equity + debt)
+
     # ── Balance sheet (₹ Cr) ─────────────────────────────────────────────────
     total_debt: float = 0.0
     cash_and_equivalents: float = 0.0
@@ -39,6 +43,7 @@ class RawFinancialData(BaseModel):
 
     # ── CAPM inputs ───────────────────────────────────────────────────────────
     beta: float = 1.0                         # vs Nifty 50
+    beta_source: str = ""                     # How beta was obtained, shown to the user
     risk_free_rate: float = 0.07             # 10-yr G-Sec yield
     equity_risk_premium: float = 0.08        # India ERP
 
@@ -54,6 +59,6 @@ class RawFinancialData(BaseModel):
     avg_fcff_5y: float = 0.0
 
     # ── Metadata ──────────────────────────────────────────────────────────────
-    data_sources: list[str] = Field(default_factory=list)    # ["screener", "yfinance", "rbi"]
+    data_sources: list[str] = Field(default_factory=list)    # ["fincrux", "yfinance", "rbi"]
     fetch_timestamp: str = ""                                  # ISO datetime string
     fetch_errors: list[str] = Field(default_factory=list)     # Non-fatal errors during fetch

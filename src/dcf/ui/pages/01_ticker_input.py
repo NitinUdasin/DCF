@@ -35,8 +35,8 @@ valuation assumptions on the next page using AI analysis.
 | **Financials** | Choose **Consolidated** for holding companies and business groups (Tata, Reliance, etc.) that have subsidiaries. Choose **Standalone** when the parent entity's numbers alone are more representative. |
 
 **What happens when you click Fetch & Analyze →**
-1. Financial data is pulled from **Screener.in** (10-year P&L, balance sheet) and **Yahoo Finance** (price, beta, market cap).
-2. Live **10-year G-Sec yield** is fetched from RBI/market data to use as the risk-free rate.
+1. Financial data is taken from your data folder, or downloaded from **Fincrux** if the company isn't there yet (10-year P&L, balance sheet), and **Yahoo Finance** (price, beta, market cap).
+2. Live **10-year G-Sec yield** is fetched from RBI to use as the risk-free rate.
 3. An AI agent (Claude) analyses the financials and suggests appropriate growth rate, margin, and reinvestment assumptions.
 4. Sector-specific risk flags are raised automatically:
    - **NBFC/Banking**: DCF is not ideal for financial institutions — a DDM is more appropriate.
@@ -81,6 +81,14 @@ with st.form("ticker_form"):
             ),
         )
 
+    force_refresh = st.checkbox(
+        "Download latest data",
+        help=(
+            "Companies already in the data folder are read from there without a Fincrux call. "
+            "Tick this to download them again, e.g. after new results. Uses one Fincrux request."
+        ),
+    )
+
     submitted = st.form_submit_button("Fetch & Analyze →", type="primary", use_container_width=True)
 
 if submitted and ticker_input:
@@ -96,9 +104,13 @@ if submitted and ticker_input:
     from dcf.agent.graph import run_prefill
     from dcf.data.data_models import RawFinancialData
 
-    progress.progress(10, text="Fetching from Screener.in...")
+    progress.progress(10, text="Fetching financial data...")
     try:
-        agent_state = run_prefill(ticker_input)
+        agent_state = run_prefill(
+            ticker_input,
+            consolidated=(consolidated == "Consolidated"),
+            force_refresh=force_refresh,
+        )
     except Exception as e:
         st.error(f"Failed to fetch data for {ticker_input}: {e}")
         st.session_state.fetch_in_progress = False
@@ -129,13 +141,15 @@ if submitted and ticker_input:
             ticker=ticker_input,
             company_name=raw_dict.get("company_name", ticker_input),
             sector=raw_dict.get("sector", ""),
-            financial_year=raw_dict.get("financial_year", "FY25"),
-            is_consolidated=(consolidated == "Consolidated"),
+            financial_year=raw_dict.get("financial_year", ""),
+            is_consolidated=raw_dict.get("is_consolidated", consolidated == "Consolidated"),
             current_revenue=float(raw_dict.get("current_revenue") or 0),
             revenue_cagr_3y=float(raw_dict.get("revenue_cagr_3y") or 0),
             revenue_cagr_5y=float(raw_dict.get("revenue_cagr_5y") or 0),
             avg_operating_margin_5y=float(raw_dict.get("avg_operating_margin_5y") or 0),
             last_operating_margin=float(raw_dict.get("last_operating_margin") or 0),
+            sales_to_capital_5y=float(raw_dict.get("sales_to_capital_5y") or 0),
+            sales_to_capital_overall=float(raw_dict.get("sales_to_capital_overall") or 0),
             total_debt=float(raw_dict.get("total_debt") or raw_dict.get("market_value_debt") or 0),
             cash_and_equivalents=float(raw_dict.get("cash_and_equivalents") or 0),
             minority_interest=float(raw_dict.get("minority_interest") or 0),
@@ -143,6 +157,7 @@ if submitted and ticker_input:
             current_market_price=float(raw_dict.get("current_market_price") or 0),
             market_cap=float(raw_dict.get("market_cap") or 0),
             beta=float(raw_dict.get("beta") or 1.0),
+            beta_source=raw_dict.get("beta_source") or "",
             risk_free_rate=float(raw_dict.get("risk_free_rate") or 0.07),
             equity_risk_premium=float(raw_dict.get("erp") or 0.08),
             promoter_holding=float(raw_dict.get("promoter_holding") or 0),
@@ -159,6 +174,7 @@ if submitted and ticker_input:
         st.session_state.raw_data = None
 
     st.session_state.agent_suggestions = suggestions
+    st.session_state.loaded_inputs = None   # fresh data replaces a loaded run's values
     st.session_state.agent_rationale = rationale
     st.session_state.warnings = sector_warnings_agent
     st.session_state.fetch_in_progress = False
@@ -168,7 +184,23 @@ if submitted and ticker_input:
     # ── Success header ─────────────────────────────────────────────────────
     company_name = raw_dict.get("company_name", ticker_input)
     sector = raw_dict.get("sector", "")
-    st.success(f"✓ Loaded: **{company_name}** | Sector: {sector or 'Unknown'}")
+    if "fincrux" in raw_dict.get("data_sources", []):
+        st.success(f"✓ Loaded: **{company_name}** | Sector: {sector or 'Unknown'}")
+        origin = "data folder" if raw_dict["statements_from_cache"] else "Fincrux API"
+        basis = "consolidated" if raw_dict["is_consolidated"] else "standalone"
+        st.caption(
+            f"Statements: {raw_dict['financial_year']} {basis}, from the {origin} "
+            f"(downloaded {raw_dict['statements_fetched_at'][:10]})"
+        )
+        for warning in raw_dict["data_warnings"]:
+            st.warning(warning)
+        for note in raw_dict["data_notes"]:
+            st.caption(f"• {note}")
+    else:
+        st.error(
+            f"No financial statements for {ticker_input}, so revenue and margins are not "
+            "pre-filled. See the data fetch warnings below, or enter them by hand."
+        )
 
     # ── Sector-specific warning banners ───────────────────────────────────
     if sector_warnings_agent:
@@ -179,7 +211,8 @@ if submitted and ticker_input:
         sector_lower = sector.lower()
         if any(s in sector_lower for s in ["bank", "nbfc", "financial"]):
             render_nbfc_flag(company_name)
-        if any(s in sector_lower for s in ["metal", "steel", "oil", "coal", "cement"]):
+        cyclical = ["metal", "steel", "oil", "coal", "cement", "building materials"]
+        if any(s in sector_lower for s in cyclical):
             render_cyclical_flag(company_name)
         if raw.promoter_pledge_pct > 0.30:
             render_pledge_flag(company_name, raw.promoter_pledge_pct)

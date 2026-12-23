@@ -71,4 +71,4 @@ class DCFInputs:
     is_nbfc_or_bank: bool = False
 
     # ── Internal metadata ─────────────────────────────────────────────────────
-    data_sources: list = field(default_factory=list)   # ["screener", "yfinance", "rbi"]
+    data_sources: list = field(default_factory=list)   # ["fincrux", "yfinance", "rbi"]

@@ -8,6 +8,7 @@ import streamlit as st
 
 from dcf.engine.cost_of_capital import compute_cost_of_equity, compute_wacc
 from dcf.inputs.input_schema import DCFInputs, ReinvestmentMethod, TerminalValueMethod
+from dcf.inputs.prefill import starting_growth, starting_margin, starting_sales_to_capital
 from dcf.ui.session_state import get_india_defaults, init_session_state, reset_valuation
 
 init_session_state()
@@ -23,12 +24,21 @@ suggestions = st.session_state.agent_suggestions
 rationale = st.session_state.agent_rationale
 raw = st.session_state.raw_data
 
+# A loaded run's own inputs are the starting values for every field
+saved = st.session_state.loaded_inputs
+if saved:
+    suggestions = {k: v for k, v in vars(saved).items() if v is not None}
+    defaults = {
+        **defaults, "risk_free_rate": saved.risk_free_rate, "erp": saved.equity_risk_premium,
+    }
+    st.info("Starting values come from the saved run you loaded.")
+
 # ── Page help ─────────────────────────────────────────────────────────────────
 with st.expander("How to use this page", expanded=False):
     st.markdown("""
 **Step 2 of 5 — Review and adjust every DCF input before running the valuation.**
 
-Fields are pre-filled from Screener.in/Yahoo Finance data and AI suggestions.
+Fields are pre-filled from Fincrux/Yahoo Finance data and AI suggestions.
 You can override any value. The live **WACC** display at the bottom of each
 section updates as you change sliders.
 
@@ -54,7 +64,9 @@ AI rationale for each suggestion is available at the bottom of the page.
 
 # ── Helper: get pre-filled value ─────────────────────────────────────────────
 def _s(key: str, fallback):
-    return suggestions.get(key, fallback)
+    # The AI can leave a field out, which is stored as None
+    value = suggestions.get(key)
+    return fallback if value is None else value
 
 
 def _s_rate(key: str, fallback: float) -> float:
@@ -62,7 +74,7 @@ def _s_rate(key: str, fallback: float) -> float:
     AI may return 5.5 meaning 5.5% instead of 0.055. Any value >1.0 is treated
     as already-in-percent and divided by 100.
     """
-    val = float(suggestions.get(key, fallback))
+    val = float(_s(key, fallback))
     if val > 1.0:
         val = val / 100
     return val
@@ -70,6 +82,14 @@ def _s_rate(key: str, fallback: float) -> float:
 
 # ── Revenue & Margins ─────────────────────────────────────────────────────────
 st.subheader("Revenue & Margin Assumptions")
+start_growth, growth_source = starting_growth(suggestions, raw)
+start_margin, margin_source = starting_margin(suggestions, raw)
+if saved:
+    growth_source = margin_source = "saved run"
+if not 0 <= start_growth <= 0.50:
+    growth_source += " — outside the slider's 0–50% range, so capped; please review"
+if not 0 <= start_margin <= 0.60:
+    margin_source += " — outside the slider's 0–60% range, so capped; please review"
 col1, col2 = st.columns(2)
 
 with col1:
@@ -81,24 +101,28 @@ with col1:
         help=(
             "Last full financial year revenue in ₹ Crores. "
             "For consolidated statements this is the group's total revenue. "
-            "Auto-fetched from Screener.in — verify against the company's annual report."
+            "Auto-fetched from Fincrux — verify against the company's annual report."
         ),
     )
 
     revenue_growth_rate = st.slider(
         "Revenue Growth Rate — Year 1 (%)",
         min_value=0.0, max_value=50.0,
-        value=min(_s_rate("revenue_growth_rate", 0.15) * 100, 50.0),
+        value=min(max(start_growth * 100, 0.0), 50.0),
         step=0.5,
         help=(
             "Expected revenue growth in the first forecast year. "
             "The model linearly decays this rate toward the terminal growth rate over the projection period. "
-            "AI suggestion is based on the company's 3-year and 5-year revenue CAGR from Screener.in. "
+            "AI suggestion is based on the company's 3-year and 5-year revenue CAGR from Fincrux; "
+            "without AI, the 5-year CAGR itself is the starting value. "
             "Typical range: high-growth IT/pharma 15–25%, mature FMCG/utility 5–10%."
         ),
     ) / 100
+    st.caption(f"Starting value: {growth_source}")
 
     _sgr_max = float(defaults["risk_free_rate"]) * 100
+    if saved:
+        _sgr_max = max(_sgr_max, saved.stable_growth_rate * 100)
     stable_growth_rate = st.slider(
         "Stable/Terminal Growth Rate (%)",
         min_value=0.0, max_value=_sgr_max,
@@ -116,21 +140,22 @@ with col2:
     operating_margin = st.slider(
         "Operating Margin / EBIT % (%)",
         min_value=0.0, max_value=60.0,
-        value=min(_s_rate("operating_margin", 0.18) * 100, 60.0),
+        value=min(max(start_margin * 100, 0.0), 60.0),
         step=0.5,
         help=(
             "EBIT as a percentage of revenue (pre-tax operating profit margin). "
             "EBIT = Revenue × Operating Margin. "
-            "AI suggestion uses the company's 5-year average operating margin. "
+            "AI suggestion uses the company's 5-year average; without AI, that average is the starting value. "
             "For cyclical sectors, consider using an average over a full business cycle "
             "rather than the most recent year."
         ),
     ) / 100
+    st.caption(f"Starting value: {margin_source}")
 
     tax_regime = st.selectbox(
         "Tax Regime",
         options=["New Regime (25.17%)", "Old Regime (34.944%)", "Custom"],
-        index=0,
+        index={0.2517: 0, 0.34944: 1}.get(saved.tax_rate, 2) if saved else 0,
         help=(
             "Indian corporate tax rate to use in the DCF model. "
             "**New Regime (25.17%):** effective rate under Section 115BAA — "
@@ -147,14 +172,14 @@ with col2:
         tax_rate = 0.34944
     else:
         tax_rate = st.number_input(
-            "Custom Tax Rate (%)", 0.0, 50.0, 25.0, 0.5,
+            "Custom Tax Rate (%)", 0.0, 50.0, saved.tax_rate * 100 if saved else 25.0, 0.5,
             help="Enter effective tax rate as a percentage (e.g. 20.0 for 20%).",
         ) / 100
 
     projection_years = st.radio(
         "Projection Period",
         [5, 10],
-        index=1,
+        index=0 if saved and saved.projection_years == 5 else 1,
         horizontal=True,
         help=(
             "Number of years to explicitly forecast free cash flows before applying the terminal value. "
@@ -178,7 +203,8 @@ It is subtracted from NOPAT to arrive at FCFF:
 - Reinvestment = ΔRevenue / Sales-to-Capital Ratio
 - The ratio measures how much revenue is generated per rupee of invested capital.
 - Capital-light sectors (IT services, FMCG): ratio of 3–5x. Capital-heavy (infra, manufacturing): 0.8–1.5x.
-- Source: compute as Revenue ÷ (Debt + Equity − Cash) from the balance sheet.
+- Pre-filled from the balance sheet: revenue added ÷ capital added over 5 years. If that can't be
+  calculated, total revenue ÷ (Equity + Debt).
 
 **Reinvestment Rate** (simpler, good for stable-margin businesses):
 - Reinvestment = NOPAT × Reinvestment Rate
@@ -189,6 +215,9 @@ It is subtracted from NOPAT to arrive at FCFF:
 reinv_method_label = st.radio(
     "Reinvestment Method",
     ["Sales-to-Capital Ratio", "Reinvestment Rate (% of NOPAT)"],
+    index=int(
+        bool(saved) and saved.reinvestment_method == ReinvestmentMethod.REINVESTMENT_RATE
+    ),
     horizontal=True,
     help=(
         "Choose how reinvestment is estimated. "
@@ -200,17 +229,31 @@ reinv_method_label = st.radio(
 reinv_col1, reinv_col2 = st.columns(2)
 if reinv_method_label.startswith("Sales"):
     reinvestment_method = ReinvestmentMethod.SALES_TO_CAPITAL
+    start_s2c, s2c_source = starting_sales_to_capital(raw)
+    if saved and saved.sales_to_capital_ratio:
+        start_s2c, s2c_source = saved.sales_to_capital_ratio, "saved run"
     with reinv_col1:
         sales_to_capital_ratio = st.number_input(
             "Sales-to-Capital Ratio",
-            min_value=0.1, value=float(_s("sales_to_capital_ratio", 2.5)), step=0.1,
+            min_value=0.1, value=start_s2c, step=0.1,
             help=(
-                "Revenue ÷ Invested Capital. Invested Capital = Total Debt + Equity − Cash. "
+                "Added revenue ÷ added capital: how much new revenue each ₹1 of new capital brings. "
+                "Capital = Equity + Debt from the balance sheet; cash is not subtracted. "
                 "Higher ratio = more capital-efficient (asset-light). "
                 "Benchmarks: IT services 3–5x, FMCG 2–4x, "
                 "Auto/manufacturing 1–2x, Infra/utilities 0.5–1x."
             ),
         )
+        st.caption(f"Starting value: {s2c_source}")
+        if raw:
+            ratios = [
+                f"{label} {value:.2f}" if value else f"{label} not available"
+                for label, value in (
+                    ("5-year on new capital:", raw.sales_to_capital_5y),
+                    ("overall:", raw.sales_to_capital_overall),
+                )
+            ]
+            st.caption(f"Company ratios — {', '.join(ratios)}")
     reinvestment_rate = None
 else:
     reinvestment_method = ReinvestmentMethod.REINVESTMENT_RATE
@@ -326,11 +369,19 @@ with capm_col1:
         step=0.05,
         help=(
             "The yield on 10-year Indian Government Securities (G-Sec), used as the risk-free rate. "
-            "Auto-fetched live from market data (cached for 24 hours). "
+            "Fetched from the RBI home page (reused for 24 hours). "
             "Represents the return an investor can earn with zero default risk. "
-            "Current range: 6.5–7.5%. Source: RBI / NSE bond market data."
+            "Typical range: 6.5–7.5%."
         ),
     ) / 100
+    if saved:
+        st.caption("Starting value: saved run")
+    elif defaults["risk_free_as_of"]:
+        st.caption(
+            f"Starting value: {defaults['risk_free_source']}, {defaults['risk_free_as_of']}"
+        )
+    else:
+        st.warning("Fixed default, not a market rate. Enter the current 10-year G-Sec yield.")
 
 with capm_col2:
     equity_risk_premium = st.number_input(
@@ -348,19 +399,28 @@ with capm_col2:
     ) / 100
 
 with capm_col3:
+    start_beta = float(_s("beta", raw.beta if raw else 1.0))
     beta = st.number_input(
         "Beta (vs Nifty 50)",
         min_value=0.1, max_value=4.0,
-        value=float(_s("beta", raw.beta if raw else 1.0)),
+        value=min(max(start_beta, 0.1), 4.0),
         step=0.05,
         help=(
             "Measures how sensitive the stock's returns are relative to the Nifty 50. "
             "Beta = 1.0: moves in line with the market. "
             "Beta > 1.0: more volatile than the market (e.g. small-cap, cyclical). "
             "Beta < 1.0: less volatile (e.g. FMCG, utilities, pharma). "
-            "Auto-computed via OLS regression of 3-year monthly returns vs Nifty 50. "
+            "Calculated from 5 years of weekly returns vs Nifty 50 (or since listing). "
             "The **terminal phase** always uses beta = 1.0 (Damodaran mean-reversion)."
         ),
+    )
+
+    beta_source = "saved run" if saved else (raw.beta_source if raw else "")
+    st.caption(f"Starting value: {beta_source or 'market average (1.0) — please review'}")
+if not 0.1 <= start_beta <= 4.0:
+    st.warning(
+        f"The calculated beta is {start_beta:.2f}, outside the usable 0.1–4.0 range. "
+        "It has been capped; please enter a realistic beta before you rely on the valuation."
     )
 
 # ── Live WACC display ─────────────────────────────────────────────────────────
@@ -386,6 +446,15 @@ kpi3.metric(
     ),
 )
 
+if sales_to_capital_ratio:
+    return_on_new_capital = operating_margin * (1 - tax_rate) * sales_to_capital_ratio
+    if return_on_new_capital < wacc_live:
+        st.warning(
+            f"Growth lowers the value here: new capital earns about {return_on_new_capital:.1%} "
+            f"(margin after tax × sales-to-capital) but costs {wacc_live:.1%} (WACC). The value per "
+            "share can even turn negative. Check the growth, margin and sales-to-capital inputs."
+        )
+
 # ── Shares ────────────────────────────────────────────────────────────────────
 st.subheader("Shares & Market Price")
 share_col1, share_col2 = st.columns(2)
@@ -393,7 +462,7 @@ with share_col1:
     shares_outstanding = st.number_input(
         "Shares Outstanding (Crores)",
         min_value=0.01,
-        value=float(_s("shares_outstanding", raw.shares_outstanding if raw else 10.0)),
+        value=max(float(_s("shares_outstanding", raw.shares_outstanding if raw else 10.0)), 0.01),
         step=0.1,
         help=(
             "Total number of equity shares outstanding, in Crores (1 Crore = 10 million). "
@@ -406,7 +475,7 @@ with share_col2:
     current_market_price = st.number_input(
         "Current Market Price (₹/share)",
         min_value=0.01,
-        value=float(_s("current_market_price", raw.current_market_price if raw else 100.0)),
+        value=max(float(_s("current_market_price", raw.current_market_price if raw else 100.0)), 0.01),
         step=1.0,
         help=(
             "The latest traded price of the stock on NSE/BSE in ₹ per share. "
@@ -442,6 +511,7 @@ trade at: IT services 18–25x, FMCG 25–35x, Auto 8–12x, Utilities 8–12x, 
 tv_method_label = st.radio(
     "Terminal Value Method",
     ["Perpetual Growth (Gordon Growth Model)", "Exit EV/EBITDA Multiple"],
+    index=int(bool(saved) and saved.tv_method == TerminalValueMethod.EXIT_MULTIPLE),
     horizontal=True,
     help=(
         "Perpetual Growth is the theoretically rigorous Damodaran approach. "
@@ -458,7 +528,7 @@ exit_ebitda_multiple = None
 if tv_method == TerminalValueMethod.EXIT_MULTIPLE:
     exit_ebitda_multiple = st.number_input(
         "EV/EBITDA Exit Multiple",
-        5.0, 50.0, 12.0, 0.5,
+        5.0, 50.0, float(_s("exit_ebitda_multiple", 12.0)), 0.5,
         help=(
             "The EV/EBIT multiple at which you expect the company to be valued at the end of "
             "the forecast period. Use sector-comparable trading multiples. "
@@ -538,5 +608,18 @@ if st.button("Run DCF Valuation →", type="primary", use_container_width=True):
             st.session_state.sensitivity_df = sensitivity_df
 
         st.session_state.scenarios = run_scenarios(dcf_inputs)
+
+    from dcf.data.run_store import RunStoreError, SavedRun, save_run
+    try:
+        st.session_state.current_run_id = save_run(SavedRun(
+            inputs=dcf_inputs,
+            result=result,
+            scenarios=st.session_state.scenarios,
+            sensitivity_df=st.session_state.sensitivity_df,
+            raw_data=raw,
+            rationale=rationale or {},
+        ))
+    except RunStoreError as e:
+        st.warning(f"The valuation is fine, but it isn't in Saved Runs. {e}")
 
     st.success("Valuation complete! Navigate to **Valuation Results** →")

@@ -27,18 +27,13 @@ def search_web(query: str) -> str:
 @tool
 def get_historical_revenue_cagr(ticker: str, years: int = 5) -> float:
     """Returns the revenue CAGR for the given NSE ticker over N years.
-    Data sourced from Screener.in. Returns 0.0 if data unavailable.
+    Data sourced from Fincrux (3 or 5 years). Returns 0.0 if data unavailable.
     """
-    from dcf.data.screener_client import (
-        compute_revenue_metrics,
-        fetch_screener_data,
-        parse_income_statement,
-    )
-    data = fetch_screener_data(ticker, consolidated=True)
-    if data["error"]:
+    from dcf.data.fincrux_client import FincruxError, fetch_financials
+    try:
+        metrics = fetch_financials(ticker)
+    except FincruxError:
         return 0.0
-    income_df = parse_income_statement(data)
-    metrics = compute_revenue_metrics(income_df)
     return metrics.get(f"revenue_cagr_{years}y", 0.0)
 
 

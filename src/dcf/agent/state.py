@@ -1,16 +1,17 @@
-"""AgentState TypedDict for the LangGraph DCF pre-fill and commentary graphs."""
+"""AgentState TypedDict for the DCF pre-fill and commentary workflows."""
 
 from __future__ import annotations
 
-from typing import Annotated, Optional
+from typing import Optional
 
-from langgraph.graph.message import add_messages
 from typing_extensions import TypedDict
 
 
 class AgentState(TypedDict):
     # ── Input ──────────────────────────────────────────────────────────────
     ticker: str
+    consolidated: bool                    # False = use standalone statements
+    force_refresh: bool                   # True = download even if cached
     raw_data: dict                        # RawFinancialData serialized as dict
 
     # ── Fetched qualitative data ───────────────────────────────────────────
@@ -21,8 +22,6 @@ class AgentState(TypedDict):
     suggested_revenue_growth: Optional[float]
     suggested_operating_margin: Optional[float]
     suggested_stable_growth: Optional[float]
-    suggested_reinvestment_method: Optional[str]   # "reinvestment_rate" | "sales_to_capital"
-    suggested_reinvestment_value: Optional[float]
 
     # ── Rationale strings (shown in UI) ───────────────────────────────────
     rationale: dict[str, str]            # field_name → explanation string
@@ -41,7 +40,7 @@ class AgentState(TypedDict):
     bear_arguments: list[str]
 
     # ── LLM message history ────────────────────────────────────────────────
-    messages: Annotated[list, add_messages]
+    messages: list
 
     # ── Error handling ─────────────────────────────────────────────────────
     error: Optional[str]

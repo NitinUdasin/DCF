@@ -3,6 +3,8 @@ Tests for dcf.data.yfinance_client.
 Uses pytest-mock to mock yfinance Ticker calls — no live network requests.
 """
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from dcf.data.yfinance_client import (
@@ -97,22 +99,62 @@ class TestFetchBasicFinancials:
 
 
 class TestComputeBetaVsNifty:
-    def test_returns_float(self, mocker):
-        import numpy as np
-        import pandas as pd
+    @pytest.fixture
+    def prices(self, mocker):
+        """Serves the given weekly returns as price histories."""
+        def serve(stock_returns, nifty_returns):
+            def history(returns):
+                dates = pd.date_range(end="2026-12-21", periods=len(returns) + 1, freq="W-MON")
+                closes = 100 * np.cumprod(1 + np.concatenate([[0.0], returns]))
+                return pd.DataFrame({"Close": closes}, index=dates)
 
-        # Create synthetic 36 months of returns
-        dates = pd.date_range("2022-01-01", periods=36, freq="ME")
-        stock_prices = pd.DataFrame({"Close": np.cumprod(1 + np.random.normal(0.01, 0.05, 36))}, index=dates)
-        nifty_prices = pd.DataFrame({"Close": np.cumprod(1 + np.random.normal(0.008, 0.04, 36))}, index=dates)
+            frames = {"TCS.NS": history(stock_returns), "^NSEI": history(nifty_returns)}
 
-        mocker.patch("dcf.data.yfinance_client.yf.download", side_effect=[stock_prices, nifty_prices])
-        beta = compute_beta_vs_nifty("TCS", period="3y")
-        assert isinstance(beta, float)
-        assert -5.0 < beta < 10.0   # reasonable range
+            def ticker(symbol):
+                mock = mocker.MagicMock()
+                mock.history.return_value = frames[symbol]
+                mock.info = {"longName": "TCS Ltd", "beta": 0.07}
+                return mock
 
-    def test_returns_one_on_empty_data(self, mocker):
-        import pandas as pd
-        mocker.patch("dcf.data.yfinance_client.yf.download", return_value=pd.DataFrame())
-        beta = compute_beta_vs_nifty("TCS", period="3y")
-        assert beta == 1.0
+            mocker.patch("dcf.data.yfinance_client.yf.Ticker", side_effect=ticker)
+        return serve
+
+    def test_recovers_a_known_beta(self, prices):
+        rng = np.random.default_rng(1)
+        nifty = rng.normal(0.002, 0.02, 260)
+        prices(0.001 + 1.3 * nifty + rng.normal(0, 0.01, 260), nifty)
+        beta = compute_beta_vs_nifty("TCS")
+        assert beta.weeks == 260
+        assert 0 < beta.std_error < 0.05
+        assert beta.value == pytest.approx(1.3, abs=3 * beta.std_error)
+
+    def test_recent_listing_uses_the_weeks_it_has(self, prices):
+        nifty = np.random.default_rng(1).normal(0, 0.02, 260)
+        prices(0.8 * nifty[-60:], nifty)
+        beta = compute_beta_vs_nifty("TCS")
+        assert beta.weeks == 60
+        assert beta.value == pytest.approx(0.8)
+
+    def test_none_with_under_a_year_of_prices(self, prices):
+        nifty = np.random.default_rng(1).normal(0, 0.02, 260)
+        prices(nifty[-40:], nifty)
+        assert compute_beta_vs_nifty("TCS") is None
+
+    def test_none_without_prices(self, mocker):
+        mock = mocker.patch("dcf.data.yfinance_client.yf.Ticker")
+        mock.return_value.history.return_value = pd.DataFrame()
+        assert compute_beta_vs_nifty("TCS") is None
+
+    def test_financials_use_it_instead_of_yahoos_beta(self, prices):
+        nifty = np.random.default_rng(1).normal(0, 0.02, 260)
+        prices(1.1 * nifty, nifty)
+        result = fetch_basic_financials("TCS")
+        assert result["beta"] == pytest.approx(1.1)
+        assert "260 weekly returns" in result["beta_source"]
+
+    def test_financials_fall_back_to_the_market_average(self, prices):
+        nifty = np.random.default_rng(1).normal(0, 0.02, 260)
+        prices(nifty[-10:], nifty)
+        result = fetch_basic_financials("TCS")
+        assert result["beta"] == 1.0
+        assert "could not be calculated" in result["beta_source"]

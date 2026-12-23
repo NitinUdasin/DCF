@@ -20,6 +20,15 @@ htmlcov/
 # uv
 uv.lock
 
+# Saved runs and Fincrux cache (default locations)
+/data/
+
+# Logs
+/logs/
+
+# Claude Code personal settings
+.claude/settings.local.json
+
 # Streamlit
 .streamlit/secrets.toml
 

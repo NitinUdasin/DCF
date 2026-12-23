@@ -1,16 +1,16 @@
 """
-LangGraph StateGraph definitions.
+Agent workflows: each runs its node functions in order.
 
-Two subgraphs:
-  1. prefill_graph — runs before user confirms inputs; fetches data + suggests parameters
-  2. commentary_graph — runs after valuation; generates investment narrative
+  1. run_prefill — before the user confirms inputs; fetches data + suggests parameters
+  2. run_commentary — after valuation; generates the investment narrative
 
-Both graphs are compiled once and reused across Streamlit sessions.
+Plain calls rather than LangGraph: both flows are linear, and LangGraph loads a native library
+(meteorjson) that Windows Application Control blocks on some machines.
 """
 
 from __future__ import annotations
 
-from langgraph.graph import END, START, StateGraph
+from collections.abc import Callable
 
 from dcf.agent.nodes import (
     node_fetch_data,
@@ -20,104 +20,42 @@ from dcf.agent.nodes import (
     node_sector_risk_check,
     node_tavily_qualitative_fetch,
 )
-from dcf.agent.state import AgentState
 from dcf.logger import get_logger
 
 logger = get_logger(__name__)
 
+_PREFILL_NODES = (
+    node_fetch_data,
+    node_sector_risk_check,
+    node_tavily_qualitative_fetch,
+    node_llm_suggest_inputs,
+)
+_COMMENTARY_NODES = (node_prepare_llm_context, node_generate_commentary)
 
-def build_prefill_graph():
+
+def _run(nodes: tuple[Callable[[dict], dict], ...], state: dict) -> dict:
+    """Runs the nodes in order; each one's returned keys replace those in the state."""
+    for node in nodes:
+        state = {**state, **node(state)}
+    return state
+
+
+def run_prefill(ticker: str, consolidated: bool = True, force_refresh: bool = False) -> dict:
     """
-    Pre-fill graph: fetch → sector_risk_check → tavily → llm_suggest → END
-
-    Input state keys needed: ticker
-    Output state keys populated: raw_data, sector_warnings, tavily_search_results,
-                                  sector_outlook, final_suggested_inputs, rationale
-    """
-    logger.debug("Building pre-fill LangGraph")
-    try:
-        builder = StateGraph(AgentState)
-        builder.add_node("fetch_data", node_fetch_data)
-        builder.add_node("sector_risk_check", node_sector_risk_check)
-        builder.add_node("tavily_qualitative_fetch", node_tavily_qualitative_fetch)
-        builder.add_node("llm_suggest_inputs", node_llm_suggest_inputs)
-
-        builder.add_edge(START, "fetch_data")
-        builder.add_edge("fetch_data", "sector_risk_check")
-        builder.add_edge("sector_risk_check", "tavily_qualitative_fetch")
-        builder.add_edge("tavily_qualitative_fetch", "llm_suggest_inputs")
-        builder.add_edge("llm_suggest_inputs", END)
-
-        graph = builder.compile()
-        logger.info("Pre-fill graph compiled successfully")
-        return graph
-    except Exception:
-        logger.exception("build_prefill_graph failed")
-        raise
-
-
-def build_commentary_graph():
-    """
-    Commentary graph: prepare_context → generate_commentary → END
-
-    Input state keys needed: valuation_result, raw_data, scenarios_summary, sector_warnings
-    Output state keys populated: commentary_markdown, bull_arguments, bear_arguments
-    """
-    logger.debug("Building commentary LangGraph")
-    try:
-        builder = StateGraph(AgentState)
-        builder.add_node("prepare_llm_context", node_prepare_llm_context)
-        builder.add_node("generate_commentary", node_generate_commentary)
-
-        builder.add_edge(START, "prepare_llm_context")
-        builder.add_edge("prepare_llm_context", "generate_commentary")
-        builder.add_edge("generate_commentary", END)
-
-        graph = builder.compile()
-        logger.info("Commentary graph compiled successfully")
-        return graph
-    except Exception:
-        logger.exception("build_commentary_graph failed")
-        raise
-
-
-# Module-level compiled graphs (lazy initialization avoids import-time overhead)
-_prefill_graph = None
-_commentary_graph = None
-
-
-def get_prefill_graph():
-    global _prefill_graph
-    if _prefill_graph is None:
-        logger.debug("Lazy-initialising pre-fill graph")
-        _prefill_graph = build_prefill_graph()
-    return _prefill_graph
-
-
-def get_commentary_graph():
-    global _commentary_graph
-    if _commentary_graph is None:
-        logger.debug("Lazy-initialising commentary graph")
-        _commentary_graph = build_commentary_graph()
-    return _commentary_graph
-
-
-def run_prefill(ticker: str) -> dict:
-    """
-    Convenience function: runs the pre-fill graph for a given ticker.
+    Convenience function: runs the pre-fill nodes for a given ticker.
     Returns the final AgentState as a dict.
     """
     logger.info("run_prefill: starting for ticker=%s", ticker)
     initial_state: dict = {
         "ticker": ticker,
+        "consolidated": consolidated,
+        "force_refresh": force_refresh,
         "raw_data": {},
         "tavily_search_results": [],
         "sector_outlook": "",
         "suggested_revenue_growth": None,
         "suggested_operating_margin": None,
         "suggested_stable_growth": None,
-        "suggested_reinvestment_method": None,
-        "suggested_reinvestment_value": None,
         "rationale": {},
         "sector_warnings": [],
         "final_suggested_inputs": None,
@@ -130,8 +68,7 @@ def run_prefill(ticker: str) -> dict:
         "error": None,
     }
     try:
-        graph = get_prefill_graph()
-        result = graph.invoke(initial_state)
+        result = _run(_PREFILL_NODES, initial_state)
         logger.info(
             "run_prefill complete for %s: suggestions=%s errors=%s",
             ticker,
@@ -151,7 +88,7 @@ def run_commentary(
     sector_warnings: list[str],
 ) -> dict:
     """
-    Convenience function: runs the commentary graph.
+    Convenience function: runs the commentary nodes.
     Returns the final AgentState as a dict.
     """
     ticker = raw_data.get("ticker", "")
@@ -165,8 +102,6 @@ def run_commentary(
         "suggested_revenue_growth": None,
         "suggested_operating_margin": None,
         "suggested_stable_growth": None,
-        "suggested_reinvestment_method": None,
-        "suggested_reinvestment_value": None,
         "rationale": {},
         "sector_warnings": sector_warnings,
         "final_suggested_inputs": None,
@@ -179,8 +114,7 @@ def run_commentary(
         "error": None,
     }
     try:
-        graph = get_commentary_graph()
-        result = graph.invoke(initial_state)
+        result = _run(_COMMENTARY_NODES, initial_state)
         logger.info(
             "run_commentary complete for %s: commentary=%d chars",
             ticker, len(result.get("commentary_markdown") or ""),
