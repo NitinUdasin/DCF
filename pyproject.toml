@@ -23,7 +23,6 @@ dependencies = [
 
     # AI / LLM
     "langchain-anthropic>=0.1.15",
-    "langgraph>=0.1.14",
     "anthropic>=0.25.0",
     "tavily-python>=0.3.3",
 

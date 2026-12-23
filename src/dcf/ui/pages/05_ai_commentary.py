@@ -118,6 +118,18 @@ if generate:
     st.session_state["bull_arguments"] = commentary_state.get("bull_arguments", [])
     st.session_state["bear_arguments"] = commentary_state.get("bear_arguments", [])
 
+    if st.session_state.current_run_id and os.getenv("ANTHROPIC_API_KEY"):
+        from dcf.data.run_store import RunStoreError, add_commentary
+        try:
+            add_commentary(
+                st.session_state.current_run_id,
+                st.session_state.commentary,
+                st.session_state["bull_arguments"],
+                st.session_state["bear_arguments"],
+            )
+        except RunStoreError as e:
+            st.warning(f"The commentary isn't in the saved run. {e}")
+
 # ── Display Commentary ────────────────────────────────────────────────────────
 commentary = st.session_state.get("commentary", "")
 if commentary:

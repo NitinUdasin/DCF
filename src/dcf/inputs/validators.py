@@ -22,6 +22,8 @@ CYCLICAL_SECTORS = {
     "metals & mining", "metals", "mining", "steel", "aluminium",
     "oil & gas", "crude oil", "commodities", "fertilisers", "chemicals",
     "real estate", "construction", "cement",
+    # Yahoo Finance industry names
+    "aluminum", "copper", "coal", "building materials", "agricultural inputs",
 }
 
 # Hard cap for India terminal growth (nominal GDP growth ceiling)

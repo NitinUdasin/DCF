@@ -1,17 +1,23 @@
 """
-Fetches live 10-year G-Sec yield from public sources as the Indian risk-free rate.
-Caches result for 24 hours to avoid hammering public APIs.
+Indian risk-free rate: the 10-year G-Sec yield published on the RBI home page.
+
+RBI has no public API for it, so the "Government Securities Market" box is parsed. A fetched
+yield is reused for 24 hours. If RBI can't be reached, the last fetched yield is used, and a fixed
+7% only if that is missing or old. The source and date always go with the number.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import time
+import re
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import requests
+from bs4 import BeautifulSoup
 
+from dcf.data.json_file import write_json_atomic
 from dcf.logger import get_logger
 
 logger = get_logger(__name__)
@@ -20,115 +26,110 @@ logger = get_logger(__name__)
 
 INDIA_ERP_DEFAULT = 0.08          # India Equity Risk Premium (Damodaran Jan 2025)
 GSEC_FALLBACK_YIELD = 0.07        # Fallback if live fetch fails
-CACHE_TTL_SECONDS = 86_400        # 24 hours
+_CACHE_TTL = timedelta(hours=24)
+_MAX_AGE = timedelta(days=30)     # An older yield says little about today's
 
-_CACHE_FILE = Path(os.getenv("TMPDIR", "/tmp")) / "dcf_gsec_cache.json"
-
-# RBI DBIE API endpoint for 10-year benchmark G-Sec yield
-_RBI_DBIE_URL = (
-    "https://api.rbi.org.in/api/v1/Gsec"
-    "?seriesId=FIMMDA_10YRGSEC"
-    "&limit=1"
-)
+_CACHE_FILE = Path(__file__).resolve().parents[3] / "data" / "gsec_yield.json"
+_RBI_URL = "https://www.rbi.org.in/"
+_TIMEOUT = 10                     # seconds
 
 
-def _load_cache() -> dict | None:
+@dataclass(frozen=True)
+class GsecYield:
+    value: float        # decimal fraction, e.g. 0.0728
+    source: str         # shown to the user
+    as_of: str = ""     # ISO date of the market yield; empty for the fixed fallback
+    fetched_at: str = ""
+
+
+def _load_cache() -> GsecYield | None:
     try:
-        if _CACHE_FILE.exists():
-            data = json.loads(_CACHE_FILE.read_text())
-            age_hours = (time.time() - data.get("timestamp", 0)) / 3600
-            if age_hours * 3600 < CACHE_TTL_SECONDS:
-                logger.debug(
-                    "G-Sec yield cache hit: %.4f%% (age=%.1fh)", data["yield"] * 100, age_hours
-                )
-                return data
-            logger.debug("G-Sec yield cache expired (age=%.1fh)", age_hours)
-    except Exception as e:
-        logger.warning("Failed to read G-Sec cache from %s: %s", _CACHE_FILE, e)
-    return None
+        cached = GsecYield(**json.loads(_CACHE_FILE.read_text(encoding="utf-8")))
+        date.fromisoformat(cached.as_of)
+        datetime.fromisoformat(cached.fetched_at)
+        return cached
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError) as e:
+        logger.warning("Ignoring unreadable G-Sec cache %s: %s", _CACHE_FILE, e)
+        return None
 
 
-def _save_cache(yield_value: float) -> None:
-    try:
-        _CACHE_FILE.write_text(
-            json.dumps({"yield": yield_value, "timestamp": time.time()})
-        )
-        logger.debug("G-Sec yield cached: %.4f%% → %s", yield_value * 100, _CACHE_FILE)
-    except Exception as e:
-        logger.warning("Failed to write G-Sec cache to %s: %s", _CACHE_FILE, e)
-
-
-def fetch_gsec_yield(maturity: str = "10Y", timeout: int = 5) -> float:
+def _parse_rbi_page(html: str, today: date) -> tuple[float, date]:
     """
-    Fetches the current 10-year G-Sec yield (risk-free rate for India).
-    Returns a decimal fraction (e.g. 0.0715 = 7.15%).
-
-    Falls back to GSEC_FALLBACK_YIELD (7.0%) if all sources fail.
-    Result is cached for 24 hours.
+    Finds e.g. "6.94% GS 2036 : 7.2825% #" for the bond maturing about 10 years from now, and the
+    date below the box. Raises ValueError if the page doesn't hold a plausible, recent yield.
     """
-    logger.info("Fetching G-Sec yield (%s)...", maturity)
+    text = re.sub(r"\s+", " ", BeautifulSoup(html, "lxml").get_text(" "))
+    start = text.find("Government Securities Market")
+    box = text[start:start + 800] if start >= 0 else ""
+    bonds = [
+        (abs(int(year) - today.year - 10), float(value))
+        for year, value in re.findall(r"% GS (20\d\d) ?: ?(\d+\.\d+) ?%", box)
+    ]
+    as_on = re.search(r"# as on ([A-Z][a-z]+ \d{1,2}, \d{4})", box)
+    if not bonds or not as_on:
+        raise ValueError("the G-Sec yields were not found on the page")
 
+    years_off, value = min(bonds)
+    if years_off > 1:
+        raise ValueError("no bond with about 10 years to maturity is listed")
+    if not 4.0 < value < 15.0:
+        raise ValueError(f"implausible yield {value}%")
+    as_of = datetime.strptime(as_on.group(1), "%B %d, %Y").date()
+    if today - as_of > _MAX_AGE:
+        raise ValueError(f"the page is out of date ({as_of})")
+    return round(value / 100, 6), as_of
+
+
+def fetch_gsec() -> GsecYield:
+    """Current 10-year G-Sec yield with its source. Never raises."""
+    now = datetime.now(UTC)
     cached = _load_cache()
-    if cached:
-        return cached["yield"]
+    if cached and now - datetime.fromisoformat(cached.fetched_at) < _CACHE_TTL:
+        logger.debug("G-Sec yield cache hit: %s", cached)
+        return cached
 
-    # Try yfinance as primary — it has India G-Sec via ^IRX equivalent
     try:
-        import yfinance as yf
-        gsec = yf.Ticker("IN10Y=RR")
-        info = gsec.fast_info
-        price = getattr(info, "last_price", None)
-        if price and 4.0 < price < 15.0:
-            yield_val = round(price / 100, 6)
-            logger.info("G-Sec yield from yfinance (IN10Y=RR): %.4f%%", yield_val * 100)
-            _save_cache(yield_val)
-            return yield_val
-        else:
-            logger.debug("yfinance IN10Y=RR returned unusable price=%s", price)
-    except Exception as e:
-        logger.warning("yfinance G-Sec fetch failed: %s", e)
-
-    # Try direct HTTP to RBI DBIE
-    try:
-        logger.debug("Trying RBI DBIE API: %s", _RBI_DBIE_URL)
-        resp = requests.get(_RBI_DBIE_URL, timeout=timeout)
+        resp = requests.get(_RBI_URL, timeout=_TIMEOUT)
         resp.raise_for_status()
-        data = resp.json()
-        records = data.get("data", [])
-        if records:
-            raw_yield = float(records[0].get("value", 0))
-            if 4.0 < raw_yield < 15.0:
-                yield_val = round(raw_yield / 100, 6)
-                logger.info("G-Sec yield from RBI DBIE: %.4f%%", yield_val * 100)
-                _save_cache(yield_val)
-                return yield_val
-            else:
-                logger.warning("RBI DBIE returned out-of-range yield: %s", raw_yield)
-        else:
-            logger.warning("RBI DBIE returned empty data array")
-    except requests.HTTPError as e:
-        logger.warning("RBI DBIE HTTP error %s: %s", e.response.status_code, e)
-    except requests.RequestException as e:
-        logger.warning("RBI DBIE request failed: %s", e)
-    except Exception as e:
-        logger.warning("RBI DBIE parse error: %s", e)
+        value, as_of = _parse_rbi_page(resp.text, date.today())
+        result = GsecYield(value, "RBI", as_of.isoformat(), now.isoformat(timespec="seconds"))
+        logger.info("G-Sec yield from RBI: %.4f%% (as of %s)", value * 100, as_of)
+    except (requests.RequestException, ValueError) as e:
+        logger.warning("RBI G-Sec yield not available: %s", e)
+        if cached and date.today() - date.fromisoformat(cached.as_of) <= _MAX_AGE:
+            return GsecYield(
+                cached.value, "RBI, last saved value", cached.as_of, cached.fetched_at
+            )
+        logger.warning("Using the fixed G-Sec yield of %.2f%%", GSEC_FALLBACK_YIELD * 100)
+        return GsecYield(GSEC_FALLBACK_YIELD, "fixed default, not a market rate")
 
-    logger.warning(
-        "All G-Sec sources failed — using fallback yield of %.4f%%", GSEC_FALLBACK_YIELD * 100
-    )
-    return GSEC_FALLBACK_YIELD
+    try:
+        write_json_atomic(_CACHE_FILE, asdict(result))
+    except OSError as e:
+        logger.warning("Failed to write G-Sec cache to %s: %s", _CACHE_FILE, e)
+    return result
+
+
+def fetch_gsec_yield() -> float:
+    """Current 10-year G-Sec yield as a decimal fraction (e.g. 0.0728 = 7.28%)."""
+    return fetch_gsec().value
 
 
 def get_india_market_defaults() -> dict:
     """
     Returns default Indian market parameters for DCF modelling.
-    The risk_free_rate is fetched live (with 24h cache); others are constants.
+    The risk_free_rate is fetched from RBI (with 24h cache); others are constants.
     """
     logger.info("Loading India market defaults...")
     try:
-        rfr = fetch_gsec_yield()
+        gsec = fetch_gsec()
+        rfr = gsec.value
         defaults = {
             "risk_free_rate": rfr,
+            "risk_free_source": gsec.source,
+            "risk_free_as_of": gsec.as_of,
             "erp": INDIA_ERP_DEFAULT,
             "terminal_growth_lo": 0.05,
             "terminal_growth_mid": 0.06,
@@ -146,6 +147,8 @@ def get_india_market_defaults() -> dict:
         logger.exception("get_india_market_defaults failed — returning hardcoded fallbacks")
         return {
             "risk_free_rate": GSEC_FALLBACK_YIELD,
+            "risk_free_source": "fixed default, not a market rate",
+            "risk_free_as_of": "",
             "erp": INDIA_ERP_DEFAULT,
             "terminal_growth_lo": 0.05,
             "terminal_growth_mid": 0.06,

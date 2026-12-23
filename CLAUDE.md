@@ -14,8 +14,8 @@ The full specification is in `Damodaran_Style_DCF_Calculator_SRS.docx`.
 - **UI**: Streamlit
 - **Data manipulation**: Pandas, NumPy
 - **Visualization**: Plotly
-- **Data sources**: Yahoo Finance (`yfinance`), Screener.in, NSE/BSE APIs, Moneycontrol, Tavily
-- **AI/Agentic**: LangGraph + LLM model for intelligent assistance
+- **Data sources**: Yahoo Finance (`yfinance`), Fincrux, NSE/BSE APIs, Moneycontrol, Tavily
+- **AI/Agentic**: LLM model for intelligent assistance; workflows are plain sequential calls (`agent/graph.py`). Not LangGraph: Windows Application Control blocks its `meteorjson` library
 
 ## Architecture (Planned Modular Structure)
 
@@ -80,7 +80,7 @@ uv run ruff format .
 
 ## Indian Market Data Sources
 
-- **Screener.in** — primary source for standalone/consolidated P&L, balance sheet, cash flows (10-year history)
+- **Fincrux** (`fincrux_client.py`) — primary source for standalone/consolidated P&L, balance sheet, cash flows. Cache first: `DATA_FOLDER_PATH/{SYMBOL}.json`, API only if missing. The folder is shared with InvestmentTopDown, so keep the file format. The API key is in the URL: never log URLs or `requests` exception texts
 - **NSE India** (`nsepy` or NSE API) — live/historical price data, beta calculation vs Nifty 50
 - **BSE** — alternative price feed; use BSE scrip code where needed
 - **yfinance** — supplementary; use `{TICKER}.NS` for NSE or `{TICKER}.BO` for BSE symbols

@@ -26,6 +26,7 @@ pages = st.navigation(
         st.Page("src/dcf/ui/pages/03_valuation_results.py", title="Valuation Results",   icon="📊"),
         st.Page("src/dcf/ui/pages/04_sensitivity.py",        title="Sensitivity",         icon="🎯"),
         st.Page("src/dcf/ui/pages/05_ai_commentary.py",     title="AI Commentary",       icon="🤖"),
+        st.Page("src/dcf/ui/pages/06_saved_runs.py",         title="Saved Runs",          icon="📁"),
     ],
     position="sidebar",
 )
@@ -50,6 +51,10 @@ with st.sidebar:
     try:
         defaults = get_india_defaults()
         st.metric("10-yr G-Sec Yield", f"{defaults['risk_free_rate']:.2%}")
+        if defaults["risk_free_as_of"]:
+            st.caption(f"{defaults['risk_free_source']}, {defaults['risk_free_as_of']}")
+        else:
+            st.warning("Fixed default: today's G-Sec yield could not be fetched from RBI.")
         st.metric("India ERP (Damodaran)", f"{defaults['erp']:.2%}")
         st.metric(
             "Terminal Growth Range",
@@ -59,7 +64,7 @@ with st.sidebar:
         st.caption("Market data unavailable.")
 
     st.divider()
-    st.caption("Built with Python · Streamlit · LangGraph · Claude")
+    st.caption("Built with Python · Streamlit · Claude")
 
 # ── Run the selected page ─────────────────────────────────────────────────────
 pages.run()

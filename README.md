@@ -27,7 +27,16 @@ uv run streamlit run app.py
 |---|---|---|
 | `ANTHROPIC_API_KEY` | AI input suggestions + commentary (Claude claude-sonnet-4-6) | Optional |
 | `TAVILY_API_KEY` | Web search for qualitative company/sector data | Optional |
-| `SCREENER_SESSION_ID` | Authenticated Screener.in access (higher rate limits) | Optional |
+| `FINCRUX_API_KEY` | Financial statements for companies not in the data folder yet | Needed for new companies |
+
+Other settings: `FINCRUX_BASE_URL` (default `https://api.fincrux.org`) and `DATA_FOLDER_PATH`, the statements cache
+(default `data/fincrux`). A company with a `SYMBOL.json` there is read from it, whatever its age; otherwise it is
+downloaded from Fincrux and saved. **Download latest data** on the first page replaces the saved file. Standalone
+statements are kept in a `standalone` sub-folder.
+
+Every valuation is saved as a JSON file in `RUNS_FOLDER_PATH` (default `data/runs`, not in git) with its inputs,
+company data, results, scenarios, sensitivity table and AI commentary. The **Saved Runs** page loads one again
+or deletes it.
 
 The app works without any API keys in **manual input mode**.
 
@@ -56,9 +65,9 @@ See `CLAUDE.md` for full architecture documentation.
 src/dcf/
 ├── inputs/       — DCFInputs dataclass (central data contract) + validators
 ├── engine/       — Pure financial calculation functions (no I/O)
-├── data/         — Screener.in scraper, yfinance client, RBI G-Sec, Tavily
-├── agent/        — LangGraph pre-fill + commentary graphs (Claude claude-sonnet-4-6)
+├── data/         — Fincrux client + file cache, yfinance client, RBI G-Sec, Tavily
+├── agent/        — Pre-fill + commentary workflows (Claude claude-sonnet-4-6)
 └── ui/           — Streamlit pages and components
 ```
 
-**Data flow:** Ticker → Screener.in + yfinance + RBI (concurrent) → LangGraph AI suggestions → User confirms assumptions → `run_dcf_valuation()` → Results + Sensitivity + AI Commentary
+**Data flow:** Ticker → Fincrux (cache first) + yfinance + RBI (concurrent) → AI suggestions → User confirms assumptions → `run_dcf_valuation()` → Results + Sensitivity + AI Commentary

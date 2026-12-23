@@ -1,7 +1,7 @@
 """
 Tavily search client for qualitative company and sector data.
 
-Used by the LangGraph agent to fetch analyst price targets, news sentiment,
+Used by the agent to fetch analyst price targets, news sentiment,
 and sector outlook articles.
 """
 

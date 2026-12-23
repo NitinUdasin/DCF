@@ -1,4 +1,4 @@
-"""Prompt templates for the DCF LangGraph agent."""
+"""Prompt templates for the DCF agent."""
 
 SYSTEM_PROMPT = """You are a senior equity research analyst specializing in Indian stock markets,
 trained in Damodaran's DCF methodology. You provide data-driven, concise analysis.
@@ -28,7 +28,7 @@ Last FY Operating Margin: {last_operating_margin:.1%}
 Debt-to-Equity: {debt_to_equity:.2f}
 ROCE: {roce:.1%}
 Beta vs Nifty 50: {beta:.2f}
-Promoter Pledge: {promoter_pledge_pct:.1%}
+Promoter Pledge: {promoter_pledge}
 
 === MARKET DATA ===
 Current Risk-Free Rate (G-Sec): {risk_free_rate:.2%}
@@ -49,18 +49,13 @@ Required JSON format:
   "stable_growth_rate": <float>,
   "stable_growth_rate_rationale": "<one sentence>",
   "operating_margin": <float>,
-  "operating_margin_rationale": "<one sentence>",
-  "reinvestment_method": "sales_to_capital" or "reinvestment_rate",
-  "reinvestment_value": <float>,
-  "reinvestment_rationale": "<one sentence>"
+  "operating_margin_rationale": "<one sentence>"
 }}
 
 Constraints:
 - revenue_growth_rate: typically 5–25% for Indian mid/large caps
 - stable_growth_rate: must be ≤ {risk_free_rate:.2%} (risk-free rate); typically 5–7%
 - operating_margin: base on 5Y average with trend adjustment
-- If sector is capital-light (IT, consumer staples): use sales_to_capital with ratio 2.5–4.0
-- If sector is capital-heavy (infra, utilities): use sales_to_capital with ratio 0.8–1.5
 
 Return ONLY the JSON object, no other text."""
 

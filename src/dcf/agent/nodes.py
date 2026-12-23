@@ -1,5 +1,5 @@
 """
-LangGraph node functions for DCF pre-fill and commentary subgraphs.
+Node functions for the DCF pre-fill and commentary workflows.
 
 Node execution order (pre-fill):
   fetch_data → sector_risk_check → tavily_qualitative_fetch → llm_suggest_inputs
@@ -23,25 +23,22 @@ logger = get_logger(__name__)
 
 # Sectors where DCF is unreliable
 _NBFC_BANKING = {"banks", "banking", "nbfc", "financial services", "insurance", "private sector bank"}
-_CYCLICAL = {"metals", "mining", "steel", "oil & gas", "commodities", "fertilisers", "real estate", "cement"}
+_CYCLICAL = {
+    "metals", "mining", "steel", "oil & gas", "commodities", "fertilisers", "real estate", "cement",
+    # Yahoo Finance industry names for the same sectors
+    "aluminum", "copper", "coal", "building materials", "agricultural inputs",
+}
 
 
 def node_fetch_data(state: AgentState) -> dict:
     """
-    Fetches financial data from Screener.in, yfinance, and RBI concurrently.
+    Fetches financial data from Fincrux (cache first), yfinance, and RBI concurrently.
     Populates raw_data in the state.
     """
     import datetime
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    from dcf.data import rbi_client, screener_client, yfinance_client
-    from dcf.data.screener_client import (
-        compute_revenue_metrics,
-        extract_key_ratios,
-        get_company_name,
-        infer_sector,
-        parse_income_statement,
-    )
+    from dcf.data import fincrux_client, rbi_client, yfinance_client
 
     ticker = state["ticker"]
     logger.info("node_fetch_data: starting data fetch for ticker=%s", ticker)
@@ -53,22 +50,12 @@ def node_fetch_data(state: AgentState) -> dict:
         "fetch_timestamp": datetime.datetime.now().isoformat(),
     }
 
-    def _fetch_screener():
-        logger.debug("Fetching Screener.in data for %s", ticker)
-        data = screener_client.fetch_screener_data(ticker, consolidated=True)
-        if data["error"]:
-            logger.warning("Screener fetch error for %s: %s", ticker, data["error"])
-            return {"error": data["error"]}
-        income_df = parse_income_statement(data)
-        metrics = compute_revenue_metrics(income_df)
-        ratios = extract_key_ratios(data)
-        return {
-            "company_name": get_company_name(data) or ticker,
-            "sector": infer_sector(data),
-            **metrics,
-            **ratios,
-            "is_consolidated": True,
-        }
+    def _fetch_fincrux():
+        return fincrux_client.fetch_financials(
+            ticker,
+            consolidated=state.get("consolidated", True),
+            force_refresh=state.get("force_refresh", False),
+        )
 
     def _fetch_yfinance():
         logger.debug("Fetching yfinance data for %s", ticker)
@@ -78,28 +65,38 @@ def node_fetch_data(state: AgentState) -> dict:
         logger.debug("Fetching RBI/market defaults")
         return rbi_client.get_india_market_defaults()
 
+    results: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=3) as executor:
         futures = {
-            executor.submit(_fetch_screener): "screener",
+            executor.submit(_fetch_fincrux): "fincrux",
             executor.submit(_fetch_yfinance): "yfinance",
             executor.submit(_fetch_rbi): "rbi",
         }
         for future in as_completed(futures):
             source = futures[future]
             try:
-                result = future.result()
-                raw.update(result)
-                raw["data_sources"].append(source)
+                results[source] = future.result()
                 logger.info("Data source '%s' OK for %s", source, ticker)
+            except fincrux_client.FincruxError as e:
+                logger.error("Data source '%s' FAILED for %s: %s", source, ticker, e)
+                raw["fetch_errors"].append(f"{source}: {e}")
             except Exception as e:
                 logger.error("Data source '%s' FAILED for %s: %s", source, ticker, e, exc_info=True)
                 raw["fetch_errors"].append(f"{source}: {e}")
 
-    # Prefer yfinance price/shares if available
+    # Merge in a fixed order, whichever source answered first. Yahoo's live price, market cap,
+    # shares and debt win over the cached Fincrux ones, but its blanks (0, NaN, "") and its
+    # ticker-as-name fallback never overwrite a Fincrux value.
+    raw.update(results.get("fincrux", {}))
+    for key, value in results.get("yfinance", {}).items():
+        is_blank = not value or value != value or (key == "company_name" and value == ticker)
+        if not is_blank or key not in raw:
+            raw[key] = value
+    raw.update(results.get("rbi", {}))
+    raw["data_sources"] = [s for s in ("fincrux", "yfinance", "rbi") if s in results]
+
     if raw.get("current_price"):
         raw["current_market_price"] = raw["current_price"]
-    if raw.get("shares_outstanding"):
-        raw.setdefault("shares_outstanding", raw["shares_outstanding"])
 
     logger.info(
         "node_fetch_data complete: ticker=%s sources=%s errors=%s",
@@ -226,7 +223,11 @@ def node_llm_suggest_inputs(state: AgentState) -> dict:
             debt_to_equity=float(raw.get("debt_to_equity") or 0),
             roce=float(raw.get("roce") or 0),
             beta=float(raw.get("beta") or 1.0),
-            promoter_pledge_pct=float(raw.get("promoter_pledge_pct") or 0),
+            promoter_pledge=(
+                "Not available"
+                if raw.get("promoter_pledge_pct") is None
+                else f"{float(raw['promoter_pledge_pct']):.1%}"
+            ),
             risk_free_rate=float(raw.get("risk_free_rate") or 0.07),
             equity_risk_premium=float(raw.get("erp") or 0.08),
             sector_outlook=sector_outlook or "Not available",
@@ -256,15 +257,12 @@ def node_llm_suggest_inputs(state: AgentState) -> dict:
             "revenue_growth_rate": parsed.get("revenue_growth_rate"),
             "stable_growth_rate": parsed.get("stable_growth_rate"),
             "operating_margin": parsed.get("operating_margin"),
-            "reinvestment_method": parsed.get("reinvestment_method"),
-            "reinvestment_value": parsed.get("reinvestment_value"),
         }
         rationale = {
             k.replace("_rationale", ""): v
             for k, v in parsed.items()
             if k.endswith("_rationale")
         }
-        rationale["reinvestment_method"] = parsed.get("reinvestment_rationale", "")
 
         logger.info(
             "LLM suggestions for %s: growth=%.4f%% margin=%.4f%% stable_g=%.4f%%",

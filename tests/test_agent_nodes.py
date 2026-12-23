@@ -142,9 +142,6 @@ class TestLlmSuggestInputs:
             "stable_growth_rate_rationale": "India nominal GDP ceiling.",
             "operating_margin": 0.24,
             "operating_margin_rationale": "In line with 5Y average.",
-            "reinvestment_method": "sales_to_capital",
-            "reinvestment_value": 3.5,
-            "reinvestment_rationale": "Capital-light IT business.",
         }
 
         mock_msg = mocker.MagicMock()
@@ -216,3 +213,15 @@ BEAR_ARGUMENTS: ["Slowing demand", "Wage inflation"]
         assert len(result["bull_arguments"]) == 2
         assert len(result["bear_arguments"]) == 2
         assert "Business Overview" in result["commentary_markdown"]
+
+
+# ── workflow tests ────────────────────────────────────────────────────────────
+
+def test_run_commentary_works_without_api_key(monkeypatch):
+    from dcf.agent.graph import run_commentary
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    result = run_commentary({"warnings": []}, {"ticker": "TCS"}, "Base: 100", ["flag"])
+    assert "unavailable" in result["commentary_markdown"].lower()
+    assert result["sector_warnings"] == ["flag"]
+    assert result["ticker"] == "TCS"
